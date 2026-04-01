@@ -37,6 +37,9 @@ private:
     std::string password_;
 
     boost::program_options::options_description desc_;
+
+private:
+    void Validate();
 };
 
 }  // namespace CryptoGuard
