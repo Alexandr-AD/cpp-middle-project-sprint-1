@@ -41,13 +41,12 @@ public:
 
     void EncryptFile(std::iostream &inStream, std::iostream &outStream, std::string_view password);
     void DecryptFile(std::iostream &inStream, std::iostream &outStream, std::string_view password);
-    std::string CalculateChecksum(std::iostream &inStream);
-
-private:
-    CipherCtxPtr ctx_;
+    std::string CalculateChecksum(std::iostream &inStream) const;
 };
 
-std::string CryptoGuardCtx::CalculateChecksum(std::iostream &inStream) { return pImpl_->CalculateChecksum(inStream); }
+[[nodiscard]] std::string CryptoGuardCtx::CalculateChecksum(std::iostream &inStream) const {
+    return pImpl_->CalculateChecksum(inStream);
+}
 
 void CryptoGuardCtx::EncryptFile(std::iostream &inStream, std::iostream &outStream, std::string_view password) {
     pImpl_->EncryptFile(inStream, outStream, password);
@@ -56,11 +55,10 @@ void CryptoGuardCtx::DecryptFile(std::iostream &inStream, std::iostream &outStre
     pImpl_->DecryptFile(inStream, outStream, password);
 }
 
-std::string CryptoGuardCtx::Impl::CalculateChecksum(std::iostream &inStream) {
-    if (inStream.bad()) {
-        throw std::runtime_error("in stream bad");
+std::string CryptoGuardCtx::Impl::CalculateChecksum(std::iostream &inStream) const {
+    if (!inStream.good()) {
+        throw std::runtime_error("in stream bad before reed");
     }
-
     const EVP_MD *md = EVP_sha256();
     CipherMDCtxPtr ctx(EVP_MD_CTX_new());
     if (!ctx) {
@@ -72,6 +70,9 @@ std::string CryptoGuardCtx::Impl::CalculateChecksum(std::iostream &inStream) {
     std::vector<unsigned char> buf(BLOCK_SIZE);
     while (!inStream.eof()) {
         inStream.read(reinterpret_cast<char *>(buf.data()), buf.size());
+        if (!inStream.fail()) {
+            throw std::runtime_error("in stream fail");
+        }
         size_t bytesRead = inStream.gcount();
         if (!bytesRead) {
             break;
@@ -80,10 +81,11 @@ std::string CryptoGuardCtx::Impl::CalculateChecksum(std::iostream &inStream) {
             throw std::runtime_error("Message EVP_DigestUpdate failed\n");
         }
     }
-    unsigned char hash[EVP_MAX_MD_SIZE];
+    // unsigned char hash[EVP_MAX_MD_SIZE];
+    std::array<unsigned char, EVP_MAX_MD_SIZE> hash;
     unsigned int hash_len = 0;
-    if (!EVP_DigestFinal_ex(ctx.get(), hash, &hash_len)) {
-        printf("Message digest finalization failed.\n");
+    if (!EVP_DigestFinal_ex(ctx.get(), hash.data(), &hash_len)) {
+        throw std::runtime_error("Message digest finalization failed\n");
     }
     std::stringstream ss;
     for (int i = 0; i < hash_len; ++i) {
@@ -101,12 +103,16 @@ void CryptoGuardCtx::Impl::CryptFile(std::iostream &inStream, std::iostream &out
     if (outStream.bad()) {
         throw std::runtime_error("out stream bad");
     }
+    CipherCtxPtr ctx(EVP_CIPHER_CTX_new());
+    if (!ctx) {
+        throw std::runtime_error("Failed to create cipher context");
+    }
     // OpenSSL_add_all_algorithms();
 
     AesCipherParams params = CreateChiperParamsFromPassword(password);
     params.encrypt = flag == ENCRYPT ? 1 : 0;
     int resCreate =
-        EVP_CipherInit_ex(ctx_.get(), params.cipher, nullptr, params.key.data(), params.iv.data(), params.encrypt);
+        EVP_CipherInit_ex(ctx.get(), params.cipher, nullptr, params.key.data(), params.iv.data(), params.encrypt);
     if (resCreate != 1) {
         throw std::runtime_error("EVP_CipherInit_ex err");
     }
@@ -117,24 +123,31 @@ void CryptoGuardCtx::Impl::CryptFile(std::iostream &inStream, std::iostream &out
     while (!inStream.eof()) {
 
         inStream.read(reinterpret_cast<char *>(inBuf.data()), inBuf.size());
+        if (!inStream.fail()) {
+            throw std::runtime_error("in stream fail");
+        }
 
         size_t bytesRead = inStream.gcount();
         if (!bytesRead) {
             break;
         }
 
-        if (EVP_CipherUpdate(ctx_.get(), outBuf.data(), &outLen, inBuf.data(), static_cast<int>(bytesRead)) != 1) {
+        if (EVP_CipherUpdate(ctx.get(), outBuf.data(), &outLen, inBuf.data(), static_cast<int>(bytesRead)) != 1) {
             throw std::runtime_error("EVP_CipherUpdate error");
         }
 
-        if (outLen > 0) {
-            outStream.write(reinterpret_cast<char *>(outBuf.data()), outLen);
+        outStream.write(reinterpret_cast<char *>(outBuf.data()), outLen);
+        if (outStream.fail()) {
+            throw std::runtime_error("out stream fail");
         }
     }  // while
-    if (EVP_CipherFinal_ex(ctx_.get(), outBuf.data(), &outLen) != 1) {
+    if (EVP_CipherFinal_ex(ctx.get(), outBuf.data(), &outLen) != 1) {
         throw std::runtime_error("EVP_CipherFinal_ex err");
     }
     outStream.write(reinterpret_cast<char *>(outBuf.data()), outLen);
+    if (outStream.fail()) {
+        throw std::runtime_error("out stream fail");
+    }
     // EVP_cleanup();
 }
 
@@ -145,11 +158,7 @@ void CryptoGuardCtx::Impl::DecryptFile(std::iostream &inStream, std::iostream &o
     CryptFile(inStream, outStream, password, DECRYPT);
 }
 
-CryptoGuardCtx::Impl::Impl() : ctx_(EVP_CIPHER_CTX_new()) {
-    if (!ctx_) {
-        throw std::runtime_error("Failed to create cipher context");
-    }
-}
+CryptoGuardCtx::Impl::Impl() = default;
 CryptoGuardCtx::Impl::AesCipherParams CryptoGuardCtx::Impl::CreateChiperParamsFromPassword(std::string_view password) {
     AesCipherParams params;
     constexpr std::array<unsigned char, 8> salt = {'1', '2', '3', '4', '5', '6', '7', '8'};
@@ -168,7 +177,6 @@ CryptoGuardCtx::Impl::AesCipherParams CryptoGuardCtx::Impl::CreateChiperParamsFr
 CryptoGuardCtx::Impl::~Impl() = default;
 
 CryptoGuardCtx::CryptoGuardCtx() : pImpl_(std::make_unique<Impl>()) { OpenSSL_add_all_algorithms(); }
-CryptoGuardCtx::~CryptoGuardCtx() = default;
-// CryptoGuardCtx::~CryptoGuardCtx() = default;
+CryptoGuardCtx::~CryptoGuardCtx() { EVP_cleanup(); }
 
 }  // namespace CryptoGuard

@@ -62,7 +62,15 @@ TEST(CryptoGuardCtx, DecryptEmptyInput) {
     std::stringstream out;
 
     ctx.EncryptFile(in, out, "12341234");
+    in.seekg(0);
+    in.clear();
+    out.seekg(0);
+    out.clear();
     ctx.DecryptFile(out, in, "12341234");
+    in.seekg(0);
+    in.clear();
+    out.seekg(0);
+    out.clear();
     ASSERT_TRUE(in.str().empty());
 }
 TEST(CryptoGuardCtx, DecryptInvalidStreamThrows) {
@@ -99,12 +107,13 @@ TEST(CryptoGuardCtx, CheckCumSingle) {
     std::stringstream in(original);
     std::stringstream out;
 
-    auto res1 = ctx.CalculateChecksum(in);
+    std::string res1 = ctx.CalculateChecksum(in);
+    std::string true_res = "dffd6021bb2bd5b0af676290809ec3a53191dd81c7f70a4b28688a362182986f";
 
     in.seekg(0);
     in.clear();
 
-    ASSERT_TRUE(res1 != in.str() && !res1.empty());
+    ASSERT_TRUE(res1 == true_res);
 }
 
 TEST(CryptoGuardCtx, CheckCumEncryptDecrypt) {
